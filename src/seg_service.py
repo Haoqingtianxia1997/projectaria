@@ -55,6 +55,9 @@ _VIZ_WIN = "SAM3 – mask preview  (close or press ESC to publish)"
 # Labels that use the ZED camera; everything else uses RealSense
 ZED_LABELS = {"tomato", "cucumber", "banana", "sponge"}
 
+# Per-class YOLO confidence thresholds overriding yolo_conf (lowercase class name)
+CLASS_CONF = {"juice": 0.4}
+
 # Hardcoded camera intrinsics (fx, fy, cx, cy)
 # RealSense color camera – 640×480
 _RS_INTR  = (603.6532592773438, 602.72119140625, 326.14337158203125, 242.20367431640625)
@@ -72,11 +75,11 @@ def _quat_to_rot(x: float, y: float, z: float, w: float) -> np.ndarray:
 
 
 # Camera extrinsics: R_wc (camera→world rotation), t_wc (camera→world translation)
-_RS_R_WC  = _quat_to_rot(0.305,  0.936, -0.106, -0.141)
-_RS_T_WC  = np.array([0.939, 0.364, 0.967], dtype=np.float64)
-
-_ZED_R_WC = _quat_to_rot(0.212,  0.882, -0.373, -0.196)
-_ZED_T_WC = np.array([0.836, 0.477, 0.328], dtype=np.float64)
+_RS_R_WC  = _quat_to_rot(0.3014661958462643, 0.9385349695651305, -0.09584227695666801, -0.13814666703588127)
+_RS_T_WC  = np.array([0.9263110746419656, 0.3395260993752264, 0.9765049362126609], dtype=np.float64)
+  
+_ZED_R_WC = _quat_to_rot(0.22684167306507755, 0.8774025794508085, -0.3726009227453874, -0.19969006310628049)
+_ZED_T_WC = np.array([0.8236172320304684, 0.47053181877645905, 0.31217920318476455], dtype=np.float64)
 
 
 def _build_pointcloud2(header, points_xyz: np.ndarray,
@@ -317,7 +320,9 @@ class SegServiceNode(Node):
             img_for_yolo[tri_mask] = 0
 
             # ---- segmentation -----------------------------------------
-            results = self._yolo(img_for_yolo, conf=self._conf, verbose=False, device=self._device)
+            # run YOLO at the lowest threshold, then filter per class below
+            min_conf = min([self._conf, *CLASS_CONF.values()])
+            results = self._yolo(img_for_yolo, conf=min_conf, verbose=False, device=self._device)
             best_conf = 0.0
             label_lc  = label.lower()
             for r in results:
@@ -327,6 +332,8 @@ class SegServiceNode(Node):
                     cls_name = self._yolo.names[cls_id].lower()
                     if label_lc in cls_name or cls_name in label_lc:
                         c = float(r.boxes.conf[i])
+                        if c < CLASS_CONF.get(cls_name, self._conf):
+                            continue
                         if c > best_conf:
                             best_conf = c
                             best_box  = r.boxes.xyxy[i].cpu().tolist()
