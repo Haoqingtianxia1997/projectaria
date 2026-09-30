@@ -26,6 +26,8 @@ from utils.aria_rgb_stream import AriaStream
 ARIA_AUDIO_SAMPLE_RATE = 48000
 ARIA_NUM_CHANNELS = 7
 WHISPER_SAMPLE_RATE = 16000
+# Peak level of the audio handed to whisper. Kept below 1.0 so no sample clips.
+TARGET_PEAK = 0.9
 AUDIO_GAP_TOLERANCE_SAMPLES = 2
 
 # /transcription must be published after /gaze_label (the reader on the other device
@@ -74,17 +76,14 @@ class AudioHandler:
     def __init__(
         self,
         channels: Optional[list[int]] = None,
-        gain: float = 2.0,
         language: str = "en",
         participant: str = "",
-        lowcut: float = 100.0,
-        highcut: float = 4000.0,
-        filter_order: int = 6,
-        whisper_model: str = "small",
+        lowcut: float = 80.0,
+        filter_order: int = 4,
+        whisper_model: str = "small.en",
         source: str = "aria",
     ) -> None:
         self.channels = channels
-        self.gain = gain
         self.language = language
 
         # Input sample rate depends on the capture source: Aria glasses (48 kHz,
@@ -103,11 +102,13 @@ class AudioHandler:
         self.model = whisper.load_model(whisper_model)
 
         self._g = gcd(self.input_sample_rate, WHISPER_SAMPLE_RATE)
+        # High-pass only: removes rumble/DC. No low-pass — the high band carries
+        # fricatives (/s/ vs /θ/), and resample_poly already anti-aliases.
         self._sos = butter(
-            filter_order, [lowcut, highcut], btype="band",
+            filter_order, lowcut, btype="highpass",
             fs=self.input_sample_rate, output="sos",
         )
-        print(f"Bandpass filter: {lowcut}–{highcut} Hz, order {filter_order} "
+        print(f"High-pass filter: {lowcut} Hz, order {filter_order} "
               f"(source={source}, {self.input_sample_rate} Hz)")
 
         self._participant_base: Optional[Path] = None
@@ -260,18 +261,20 @@ class AudioHandler:
             print("Press [B] to record again. Ctrl+C to quit.")
             return
 
-        audio_float = sosfilt(self._sos, audio_float).astype(np.float32)
-
-        rms = np.sqrt(np.mean(audio_float ** 2))
-        if rms > 1e-6:
-            audio_float = audio_float / rms * 0.1
-        audio_float = np.clip(audio_float * self.gain, -1.0, 1.0)
+        audio_float = sosfilt(self._sos, audio_float)
 
         audio_16k = resample_poly(
             audio_float,
             WHISPER_SAMPLE_RATE // self._g,
             self.input_sample_rate // self._g,
-        ).astype(np.float32)
+        )
+
+        # Peak-normalize after resampling so the result never exceeds ±TARGET_PEAK
+        # (RMS normalization + gain clipped the speech peaks).
+        peak = np.abs(audio_16k).max()
+        if peak > 1e-6:
+            audio_16k = audio_16k / peak * TARGET_PEAK
+        audio_16k = audio_16k.astype(np.float32)
 
         if self._current_session_dir is not None:
             wav_path = self._current_session_dir / "audio.wav"
@@ -283,7 +286,7 @@ class AudioHandler:
             audio_16k, 
             fp16=False, 
             language=self.language, 
-            temperature=0.2, 
+            temperature=0.0,
             beam_size=10,
             condition_on_previous_text=False
             )
@@ -344,8 +347,9 @@ class AudioHandler:
             )
 
         channels = self.channels if self.channels is not None else list(range(ARIA_NUM_CHANNELS))
-        channel_data = frames[:, channels].mean(axis=1).astype(np.int32)
-        return (channel_data >> 16).astype(np.float32) / 32768.0
+        # Full-precision int32 -> float; a >> 16 shift would drop the low 16 bits.
+        channel_data = frames[:, channels].astype(np.float64).mean(axis=1)
+        return channel_data / 2**31
 
     def _local_audio_float(self, chunks: list) -> Optional[np.ndarray]:
         """Local path: concatenate the buffered mono float32 H390 chunks."""
@@ -430,18 +434,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--channel", type=int, nargs="+", default=None,
                         choices=range(ARIA_NUM_CHANNELS), metavar="{0..6}",
                         help=f"Microphone channel(s) to mix (0-{ARIA_NUM_CHANNELS - 1}); multiple allowed; default: all 7")
-    parser.add_argument("--gain", type=float, default=3.0,
-                        help="Extra gain multiplier applied after normalization (default: 2.0)")
     parser.add_argument("--language", default="en",
                         help="Language for whisper transcription (default: en)")
     parser.add_argument("--participant", default="",
                         help="Participant ID (e.g. AB12). When set, creates the session subfolder on B press.")
-    parser.add_argument("--lowcut", type=float, default=300.0,
-                        help="Bandpass lower cutoff frequency in Hz (default: 100)")
-    parser.add_argument("--highcut", type=float, default=5000.0,
-                        help="Bandpass upper cutoff frequency in Hz (default: 4000)")
-    parser.add_argument("--filter-order", type=int, default=6,
-                        help="Butterworth filter order (default: 6)")
+    parser.add_argument("--lowcut", type=float, default=80.0,
+                        help="High-pass cutoff frequency in Hz (default: 80)")
+    parser.add_argument("--filter-order", type=int, default=4,
+                        help="Butterworth filter order (default: 4)")
+    parser.add_argument("--whisper-model", default="small.en",
+                        help="Whisper model name (default: small.en)")
     parser.add_argument("--source", choices=["aria", "local"], default="aria",
                         help="Audio source: 'aria' (glasses, 48kHz 7ch) or "
                              "'local' (headset via PulseAudio default source, 44.1kHz mono). Default: aria")
@@ -462,12 +464,11 @@ def main() -> None:
 
     handler = AudioHandler(
         channels=args.channel,
-        gain=args.gain,
         language=args.language,
         participant=args.participant,
         lowcut=args.lowcut,
-        highcut=args.highcut,
         filter_order=args.filter_order,
+        whisper_model=args.whisper_model,
         source=args.source,
     )
 

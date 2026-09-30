@@ -51,6 +51,8 @@ python3 src/key_manager.py
 python3 -m projectaria_eyetracking.gaze_detect
 ```
 
+`--calib-buffered-rgb true|false` (default `true`) selects which RGB frame calibration pairs with the latest raw gaze. With `true`, it uses the frame delayed by `RGB_BUFFER_DELAY_FRAMES` in `src/gaze_rgb_config.py`, which is the frame `gaze_rgb_visualizer` shows. With `false`, it uses the newest frame.
+
 Run online gaze-label recording and variance selection:
 
 ```bash

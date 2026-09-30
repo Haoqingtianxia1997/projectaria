@@ -7,6 +7,7 @@ from src.gaze_overlay import GazeOverlay
 from src.gaze_rgb_config import (
     DEFAULT_GAZE_BOUNDARY_RADIUS,
     MODEL_PATH,
+    RGB_BUFFER_DELAY_FRAMES,
 )
 
 
@@ -165,10 +166,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--rgb-buffer-delay-frames",
         type=int,
-        default=5,
+        default=RGB_BUFFER_DELAY_FRAMES,
         help=(
             "Display/process the RGB frame this many received RGB frames behind "
-            "the newest frame (0 displays immediately)."
+            "the newest frame (0 displays immediately). gaze_detect.py "
+            f"calibration assumes {RGB_BUFFER_DELAY_FRAMES} (RGB_BUFFER_DELAY_FRAMES)."
         ),
     )
     parser.add_argument(

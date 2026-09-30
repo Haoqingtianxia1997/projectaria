@@ -1,7 +1,8 @@
 """Label-anchored frame stitching for recorded gaze sessions.
 
 Frames are aligned by their logged YOLO detection centers (same label = same
-static object), not feature matching. Valid frames are chained in timestamp
+static object), not feature matching. Centers of the scene's ArUco markers
+(4x4, detected here on the stitched frames) join them as extra labels. Valid frames are chained in timestamp
 order, then jointly optimized to minimize every label cluster's spread while
 one maximum-label frame fixes the coordinate gauge; overlapping pixels are averaged.
 """
@@ -35,6 +36,39 @@ def _centers_by_stamp(label_log: list[dict]) -> dict[int, dict[str, np.ndarray]]
         }
         if centers:
             out[ts] = centers
+    return out
+
+
+def _setup_aruco_detector():
+    aruco = cv2.aruco
+    dictionary = aruco.getPredefinedDictionary(aruco.DICT_4X4_50)
+    params = aruco.DetectorParameters()
+    if hasattr(aruco, "ArucoDetector"):
+        detector = aruco.ArucoDetector(dictionary, params)
+    else:
+        detector = None
+    return aruco, dictionary, params, detector
+
+
+def _aruco_centers(
+    image: np.ndarray, marker_ids: set[int], aruco_setup
+) -> dict[str, np.ndarray]:
+    """Return {"aruco_<id>": center_px} for the wanted markers in a full frame.
+    Only the corner mean is used; no pose estimation."""
+    aruco, dictionary, params, detector = aruco_setup
+    gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    if detector is not None:
+        corners, ids, _ = detector.detectMarkers(gray)
+    else:
+        corners, ids, _ = aruco.detectMarkers(gray, dictionary, parameters=params)
+    out: dict[str, np.ndarray] = {}
+    if ids is None:
+        return out
+    for mid, corner_set in zip(ids.flatten(), corners):
+        mid = int(mid)
+        label = f"aruco_{mid}"
+        if mid in marker_ids and label not in out:
+            out[label] = corner_set.reshape(-1, 2).mean(axis=0).astype(np.float64)
     return out
 
 
@@ -508,18 +542,33 @@ def stitch_recording(
     max_canvas_dim: int = 12000,
     save_placements: bool = True,
     crop_ratio: float = 0.65,
+    aruco_ids: Optional[tuple[int, ...]] = (0, 1, 2),
 ) -> Optional[Path]:
     """Chain adjacent valid frames, then tighten them against one anchor."""
     centers_map = _centers_by_stamp(label_log)
+    aruco_setup = _setup_aruco_detector() if aruco_ids else None
+    wanted_ids = set(aruco_ids or ())
     seen: set[int] = set()
     timeline: list[tuple[int, np.ndarray, tuple[int, int]]] = []
+    marker_centers: dict[int, dict[str, np.ndarray]] = {}
     for stamp_ns, image in frames:
         if stamp_ns in seen:
             continue
         seen.add(stamp_ns)
+        if aruco_setup is not None:
+            # Detect on the full frame so centers share YOLO's full-frame pixels.
+            found = _aruco_centers(image, wanted_ids, aruco_setup)
+            if found:
+                marker_centers[stamp_ns] = found
         cropped, crop_xy = _center_crop(image, crop_ratio)
         timeline.append((stamp_ns, cropped, crop_xy))
-    obs = [centers_map.get(stamp_ns, {}) for stamp_ns, _, _ in timeline]
+    obs = [
+        {**centers_map.get(stamp_ns, {}), **marker_centers.get(stamp_ns, {})}
+        for stamp_ns, _, _ in timeline
+    ]
+    if aruco_setup is not None:
+        print(f"ArUco markers {sorted(wanted_ids)} found in "
+              f"{len(marker_centers)}/{len(timeline)} frames.")
     placed, chained_Rs, chained_ts, frame_log, gaps = _chain_poses(obs)
     for rec, (stamp_ns, _, _) in zip(frame_log, timeline):
         rec["stamp_ns"] = stamp_ns
@@ -660,6 +709,11 @@ def stitch_recording(
             "method": "sequential_rigid_then_joint_global_optimization",
             "minimum_detection_and_shared_label_count": 3,
             "crop_ratio": crop_ratio,
+            "aruco_marker_ids": sorted(wanted_ids),
+            "aruco_marker_centers": {
+                str(stamp_ns): {k: v.tolist() for k, v in found.items()}
+                for stamp_ns, found in marker_centers.items()
+            },
             "segment_count": len(segment_indices),
             "chosen_segment_index": chosen_segment_index,
             "initial_reference_frame_index": placed[0],

@@ -1,6 +1,6 @@
 import threading
 import time
-from typing import Callable
+from typing import Callable, Optional
 
 
 class GazeRos:
@@ -14,14 +14,16 @@ class GazeRos:
         on_label_start: Callable[[], None],
         on_recording_stop: Callable[[], None],
         rgb_timestamp_source: str = "zedr",
+        on_calibrating: Optional[Callable[[bool], None]] = None,
     ) -> None:
         if rgb_timestamp_source not in {"zedr", "hardware"}:
             raise ValueError("rgb_timestamp_source must be 'zedr' or 'hardware'")
         try:
             import rclpy
             from geometry_msgs.msg import Vector3
+            from rclpy.qos import DurabilityPolicy, QoSProfile
             from sensor_msgs.msg import CameraInfo
-            from std_msgs.msg import Empty, String
+            from std_msgs.msg import Bool, Empty, String
 
             if not rclpy.ok():
                 rclpy.init(args=None)
@@ -33,6 +35,12 @@ class GazeRos:
                 Vector3, "/aria/gaze_euler",
                 lambda msg: on_gaze(float(msg.x), float(msg.y)), 10,
             )
+            if on_calibrating is not None:
+                self._node.create_subscription(
+                    Bool, "/aria/calibrating",
+                    lambda msg: on_calibrating(bool(msg.data)),
+                    QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+                )
             if rgb_timestamp_source == "zedr":
                 self._node.create_subscription(
                     CameraInfo, "/zedr/zed_node/rgb/camera_info",

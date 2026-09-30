@@ -12,15 +12,13 @@ from scipy.optimize import minimize_scalar
 
 from utils.common import update_iptables
 from utils.aria_rgb_stream import crop_fisheye_img
+from src.gaze_rgb_config import CALIB_MARKER_ID, RGB_BUFFER_DELAY_FRAMES
 from projectaria_eyetracking.inference.infer import EyeGazeInference
 from projectaria_tools.core.calibration import (
     device_calibration_from_json_string,
     distort_by_calibration,
     get_linear_camera_calibration,
 )
-
-
-CALIB_MARKER_ID: int = 0
 
 
 def parse_args() -> argparse.Namespace:
@@ -100,6 +98,16 @@ def parse_args() -> argparse.Namespace:
         default=40.0,
         help="Seconds to collect calibration samples after pressing C (default: 30).",
     )
+    parser.add_argument(
+        "--calib-buffered-rgb",
+        type=lambda v: v.lower() in ("true", "1", "yes"),
+        default=True,
+        help=(
+            "true: pair calibration samples with the RGB frame delayed by "
+            "RGB_BUFFER_DELAY_FRAMES (the frame gaze_rgb_visualizer shows); "
+            "false: use the newest RGB frame (default: true)."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -159,13 +167,23 @@ def main() -> None:
     try:
         import rclpy
         from geometry_msgs.msg import Vector3
-        from std_msgs.msg import Empty
+        from rclpy.qos import DurabilityPolicy, QoSProfile
+        from std_msgs.msg import Bool, Empty
 
         rclpy.init(args=None)
         ros_node = rclpy.create_node("eye_gaze_publisher")
         gaze_topic = "/aria/gaze_euler"
         gaze_publisher = ros_node.create_publisher(Vector3, gaze_topic, 10)
-        print(f"ROS2 publishing enabled: {gaze_topic}")
+        # Calibration on/off, so gaze_rgb_visualizer detects and draws the
+        # reference marker on the frame it actually displays. Latched so a
+        # visualizer started later still gets the current state.
+        calib_state_topic = "/aria/calibrating"
+        calib_state_publisher = ros_node.create_publisher(
+            Bool, calib_state_topic,
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+        )
+        calib_state_publisher.publish(Bool(data=False))
+        print(f"ROS2 publishing enabled: {gaze_topic}, {calib_state_topic}")
     except Exception as exc:
         raise RuntimeError(f"ROS2 publisher unavailable: {exc}") from exc
 
@@ -237,6 +255,9 @@ def main() -> None:
     # Keeping N entries queued makes publication lag the newest result by N
     # EyeTrack inference results.
     gaze_publish_buffer: deque[tuple[int, float, float]] = deque()
+    # Same received-frame delay as gaze_rgb_visualizer, so calibration samples
+    # pair raw gaze with the RGB frame that is on screen.
+    rgb_buffer: deque[tuple[int, np.ndarray]] = deque()
 
     # Calibration state
     calibrating = False
@@ -258,6 +279,7 @@ def main() -> None:
             calibrating = False
             compute_calib = True
             _calib_timer = None
+        calib_state_publisher.publish(Bool(data=False))
         print(f"Calibration auto-stopped after {calib_duration:.0f}s.")
 
     def _on_calib_start(_msg) -> None:
@@ -270,10 +292,12 @@ def main() -> None:
                     _calib_timer = None
                 calibrating = False
                 compute_calib = True
+                calib_state_publisher.publish(Bool(data=False))
                 print("Calibration manually stopped.")
                 return
             calib_samples.clear()
             calibrating = True
+        calib_state_publisher.publish(Bool(data=True))
         print(
             f"Calibrating: look at marker {CALIB_MARKER_ID} center and move your head; "
             f"auto-stops in {calib_duration:.0f}s, or press [ again to stop early..."
@@ -344,11 +368,21 @@ def main() -> None:
             rgb_sample = observer.rgb_sample
             observer.rgb_sample = None
             if rgb_sample is not None:
-                rgb_timestamp_ns, bgr = rgb_sample
+                rgb_timestamp_ns, _ = rgb_sample
                 latest_rgb_timestamp_ns = rgb_timestamp_ns
                 # print(f"RGB capture_timestamp_ns={rgb_timestamp_ns}")
 
-            if calibrating and rgb_sample is not None:
+            # RGB frame used for calibration sampling: newest, or buffered.
+            calib_rgb_sample = rgb_sample
+            if args.calib_buffered_rgb:
+                calib_rgb_sample = None
+                if rgb_sample is not None:
+                    rgb_buffer.append(rgb_sample)
+                    if len(rgb_buffer) > RGB_BUFFER_DELAY_FRAMES:
+                        calib_rgb_sample = rgb_buffer.popleft()
+
+            if calibrating and calib_rgb_sample is not None:
+                _, bgr = calib_rgb_sample
                 rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
                 if rgb_calib is not None:
                     rgb = distort_by_calibration(rgb, dst_calib, rgb_calib)

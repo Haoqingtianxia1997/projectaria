@@ -7,6 +7,7 @@ import numpy as np
 
 from src.gaze_recording import GazeRecord
 from src.gaze_rgb_config import (
+    CALIB_MARKER_ID,
     CROP_SIZE,
     GAZE_LABEL_TAIL_SEC,
     RESIZE_SIZE,
@@ -50,6 +51,13 @@ class GazeOverlay:
         self.rgb_timestamp_source = rgb_timestamp_source
         self.gaze_pitch: float = 0.0
         self.gaze_yaw: float = 0.0
+        # Set by gaze_detect.py over /aria/calibrating; while True the
+        # reference ArUco is detected on the displayed frame itself.
+        self.calibrating: bool = False
+        self._aruco_detector = cv2.aruco.ArucoDetector(
+            cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50),
+            cv2.aruco.DetectorParameters(),
+        )
 
         # Recording/label state lives in GazeRecord; ROS wiring in GazeRos.
         # Every cross-component dependency is spelled out right here.
@@ -75,6 +83,7 @@ class GazeOverlay:
             on_label_start=self.recorder.on_label_start,
             on_recording_stop=self.recorder.stop,
             rgb_timestamp_source=rgb_timestamp_source,
+            on_calibrating=self._set_calibrating,
         )
         self.recorder.set_label_publisher(self.ros.publish_gaze_label)
 
@@ -123,6 +132,20 @@ class GazeOverlay:
         self.gaze_pitch = pitch
         self.gaze_yaw = yaw
 
+    def _set_calibrating(self, active: bool) -> None:
+        self.calibrating = active
+
+    def _detect_calib_marker(self, image: np.ndarray) -> Optional[tuple[int, int]]:
+        gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
+        corners, ids, _ = self._aruco_detector.detectMarkers(gray)
+        if ids is None:
+            return None
+        for mid, corner_set in zip(ids.flatten(), corners):
+            if int(mid) == CALIB_MARKER_ID:
+                center = corner_set.reshape(-1, 2).mean(axis=0)
+                return int(round(center[0])), int(round(center[1]))
+        return None
+
     def record_frame(self, frame: np.ndarray) -> None:
         self.recorder.record_frame(frame)
 
@@ -150,6 +173,10 @@ class GazeOverlay:
         # capture-mode zoom) touches display_image. record_frame() consumes it
         # on the same loop iteration/thread.
         self.recorder.stage_clean_frame(display_image)
+
+        # Detect on this exact (buffered, warped) frame so the drawn marker
+        # cannot drift from the image that is shown.
+        marker_pt = self._detect_calib_marker(display_image) if self.calibrating else None
 
         if camera_matrix is None:
             return
@@ -268,6 +295,12 @@ class GazeOverlay:
         if self.draw_gaze and gaze_pt is not None:
             cv2.circle(display_image, gaze_pt, cross_size, color, 2)
             cv2.circle(display_image, gaze_pt, 4, color, -1)
+
+        if marker_pt is not None:
+            cv2.drawMarker(display_image, marker_pt, (0, 255, 0), cv2.MARKER_CROSS, 30, 2)
+            cv2.circle(display_image, marker_pt, 4, (0, 255, 0), -1)
+            cv2.putText(display_image, "CALIB MARKER", (marker_pt[0] + 12, marker_pt[1] - 12),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1, cv2.LINE_AA)
 
         if self.enable_capture:
             capture_text = "CAPTURE: ON (press S to stop)" if self.capture_active else "CAPTURE: OFF (press S to start)"
