@@ -80,7 +80,7 @@ class AudioHandler:
         participant: str = "",
         lowcut: float = 80.0,
         filter_order: int = 4,
-        whisper_model: str = "small.en",
+        whisper_model: str = "large.en",
         source: str = "aria",
     ) -> None:
         self.channels = channels
