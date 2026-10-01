@@ -129,25 +129,55 @@ sudo apt update
 sudo apt install ros-$ROS_DISTRO-rmw-fastrtps-cpp
 ```
 
-Create `~/.ros/cyclonedds.xml` on both computers and set the network interface:
+Setup static ipv4 for cross device communication
+```bash
+ip -br addr show enp3s0
+nmcli connection show --active | grep enp3s0
+
+nmcli con mod "Wired connection 1" ipv4.method manual ipv4.addresses 192.168.3.2/24 ipv4.gateway ""
+nmcli con up "Wired connection 1"
+
+nmcli device disconnect enp3s0
+nmcli device connect enp3s0
+```
+
+Create `~/.ros/fastdds_peers.xml` on both computers and set the network interface:
 
 ```xml
-<CycloneDDS>
-  <Domain>
-    <General>
-      <Interfaces>
-        <NetworkInterface name="wlp5s0"/>
-      </Interfaces>
-      <AllowMulticast>true</AllowMulticast>
-    </General>
-  </Domain>
-</CycloneDDS>
+<?xml version="1.0" encoding="UTF-8"?>
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <transport_descriptors>
+    <transport_descriptor>
+      <transport_id>udp_direct</transport_id>
+      <type>UDPv4</type>
+      <maxInitialPeersRange>100</maxInitialPeersRange>
+      <interfaceWhiteList>
+        <address>192.168.3.2</address>
+        <address>127.0.0.1</address>
+      </interfaceWhiteList>
+    </transport_descriptor>
+  </transport_descriptors>
+  <participant profile_name="peers" is_default_profile="true">
+    <rtps>
+      <userTransports><transport_id>udp_direct</transport_id></userTransports>
+      <useBuiltinTransports>false</useBuiltinTransports>
+      <builtin>
+        <initialPeersList>
+          <locator><udpv4><address>192.168.3.1</address></udpv4></locator>
+          <locator><udpv4><address>127.0.0.1</address></udpv4></locator>
+        </initialPeersList>
+      </builtin>
+    </rtps>
+  </participant>
+</profiles>
 ```
+
+The other computer has similar settings, swap ipv4 address to specify connection.
 
 Environment:
 
 ```bash
-export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+#export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 export ROS_DOMAIN_ID=10
-export CYCLONEDDS_URI=file://$HOME/.ros/cyclonedds.xml
+export FASTRTPS_DEFAULT_PROFILES_FILE=$HOME/.ros/fastdds_peers.xml
 ```
