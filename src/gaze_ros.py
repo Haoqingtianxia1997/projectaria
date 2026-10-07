@@ -15,6 +15,7 @@ class GazeRos:
         on_recording_stop: Callable[[], None],
         rgb_timestamp_source: str = "zedr",
         on_calibrating: Optional[Callable[[bool], None]] = None,
+        on_formal_start: Optional[Callable[[], None]] = None,
     ) -> None:
         if rgb_timestamp_source not in {"zedr", "hardware"}:
             raise ValueError("rgb_timestamp_source must be 'zedr' or 'hardware'")
@@ -56,6 +57,10 @@ class GazeRos:
             self._node.create_subscription(
                 Empty, "/gaze_label_recording_start", lambda _: on_label_start(), 10
             )
+            if on_formal_start is not None:
+                self._node.create_subscription(
+                    Empty, "/key/n", lambda _: on_formal_start(), 10
+                )
 
             def delayed_recording_stop(_: Empty) -> None:
                 def stop_after_delay() -> None:

@@ -84,6 +84,7 @@ class GazeOverlay:
             on_recording_stop=self.recorder.stop,
             rgb_timestamp_source=rgb_timestamp_source,
             on_calibrating=self._set_calibrating,
+            on_formal_start=self.recorder.on_formal_start,
         )
         self.recorder.set_label_publisher(self.ros.publish_gaze_label)
 
@@ -208,8 +209,13 @@ class GazeOverlay:
             crop_img = display_image[y_start:y_start + cs, x_start:x_start + cs].copy()
             gaze_pt = (gx, gy)
 
+        # Clean frame for saving: the crop+resize view, taken before YOLO
+        # circles or viewer-only overlays are drawn.
+        capture_frame = None
         if self.enable_capture and crop_img is not None:
             resized_crop = enhance_crop(crop_img)
+            if self.capture_active:
+                capture_frame = cv2.resize(resized_crop, (w, h), interpolation=cv2.INTER_LINEAR)
 
         # YOLO inference on the cropped+resized region
         if self.model is not None and gaze_valid and crop_img is not None:
@@ -256,11 +262,6 @@ class GazeOverlay:
         elif self.enable_capture and resized_crop is not None:
             display_image[:] = cv2.resize(resized_crop, (w, h), interpolation=cv2.INTER_LINEAR)
             gaze_pt = (int((gx - x_start) * w / cs), int((gy - y_start) * h / cs))
-
-        # Keep a clean frame for saving before drawing viewer-only overlays.
-        capture_frame = None
-        if self.enable_capture and self.capture_active:
-            capture_frame = display_image.copy()
 
         # Draw gaze info overlay
         cv2.putText(

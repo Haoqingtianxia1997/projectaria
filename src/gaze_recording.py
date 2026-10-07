@@ -86,6 +86,8 @@ class GazeRecord:
         infill_min_observations: int = 2,
     ) -> None:
         self._participant = participant
+        # Session folders are test_NN until [N] is pressed, then NN (created by audio_record).
+        self._session_prefix = "test_"
         self._s_min = s_min
         self._label_tail_duration = label_tail_duration
         self._boundary_radius = boundary_radius
@@ -145,15 +147,23 @@ class GazeRecord:
         """Entries for the top-left score overlay (may be empty)."""
         return self._gaze_label_display
 
+    def on_formal_start(self) -> None:
+        """[N] pressed: following sessions use NN/ instead of test_NN/."""
+        self._session_prefix = ""
+
     def on_recording_start(self) -> None:
         if not self._participant:
             return
         base = Path("recordings") / self._participant
         base.mkdir(parents=True, exist_ok=True)
-        existing = sorted([int(p.name) for p in base.iterdir() if p.is_dir() and p.name.isdigit()])
+        prefix = self._session_prefix
+        existing = sorted([
+            int(p.name[len(prefix):]) for p in base.iterdir()
+            if p.is_dir() and p.name.startswith(prefix) and p.name[len(prefix):].isdigit()
+        ])
         if not existing:
             return
-        session_dir = base / f"{existing[-1]:02d}"
+        session_dir = base / f"{prefix}{existing[-1]:02d}"
         if self.latest_manip_stamp_ns is not None:
             meta = {"rosbag_start_time_ns": self.latest_manip_stamp_ns}
             (session_dir / "sync.json").write_text(json.dumps(meta, indent=2))

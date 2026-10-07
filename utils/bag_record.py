@@ -42,6 +42,7 @@ _proc: subprocess.Popen | None = None
 _lock = threading.Lock()
 _participant: str = ""
 _current_subfolder: Path | None = None   # updated each time a new recording starts
+_session_prefix: str = "test_"           # test_NN until [N] is pressed, then NN
 
 
 
@@ -52,13 +53,17 @@ def start_recording() -> None:
             return
         base = Path("recordings") / _participant
         base.mkdir(parents=True, exist_ok=True)
-        existing = sorted([int(p.name) for p in base.iterdir() if p.is_dir() and p.name.isdigit()])
+        prefix = _session_prefix
+        existing = sorted([
+            int(p.name[len(prefix):]) for p in base.iterdir()
+            if p.is_dir() and p.name.startswith(prefix) and p.name[len(prefix):].isdigit()
+        ])
         if existing:
             idx = existing[-1]  # use folder created by audio_record
-            subfolder = base / f"{idx:02d}"
+            subfolder = base / f"{prefix}{idx:02d}"
         else:
             idx = 1             # fallback: audio_record not used, create new
-            subfolder = base / f"{idx:02d}"
+            subfolder = base / f"{prefix}{idx:02d}"
             subfolder.mkdir()
         bag_path = str(subfolder / "bag")
         _proc = subprocess.Popen(
@@ -117,9 +122,14 @@ class RecorderNode(Node):
     def __init__(self) -> None:
         super().__init__("bag_recorder")
         self.create_subscription(Empty, "/recording/start", lambda _: start_recording(), 10)
+        self.create_subscription(Empty, "/key/n", lambda _: self._on_n_press(), 10)
         self.create_subscription(String, "/transcription", self._on_transcription, 10)
         self.create_subscription(PointCloud2, "/seg/point_cloud", self._on_point_cloud, 10)
         self.get_logger().info("Subscribed to /recording/start, /transcription and /seg/point_cloud")
+
+    def _on_n_press(self) -> None:
+        global _session_prefix
+        _session_prefix = ""
 
     def _on_transcription(self, msg: String) -> None:
         self.get_logger().info(f"Transcription: {msg.data!r}")

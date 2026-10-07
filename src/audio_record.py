@@ -117,6 +117,8 @@ class AudioHandler:
             self._participant_base.mkdir(parents=True, exist_ok=True)
             print(f"Session folder: {self._participant_base}")
         self._current_session_dir: Optional[Path] = None
+        # Session folders are test_01, test_02, ... until [N] is pressed, then 01, 02, ...
+        self._session_prefix = "test_"
 
         self._init_ros()
 
@@ -138,6 +140,7 @@ class AudioHandler:
         )
         self._node.create_subscription(Empty, "/key/b/press", self._on_b_press, 10)
         self._node.create_subscription(Empty, "/key/b/release", self._on_b_release, 10)
+        self._node.create_subscription(Empty, "/key/n", self._on_n_press, 10)
         # Set once the gaze pipeline publishes its post-release /gaze_label result;
         # _do_transcribe waits on it so /transcription always goes out afterwards.
         self._gaze_label_event = threading.Event()
@@ -152,14 +155,20 @@ class AudioHandler:
         self._ros_thread.start()
         print("Press [B] to record, release to transcribe. Ctrl+C to quit.")
 
+    def _on_n_press(self, _msg: Empty) -> None:
+        if self._session_prefix:
+            self._session_prefix = ""
+            print("[N] pressed: following sessions are saved to NN/ (test mode off).")
+
     def _on_b_press(self, _msg: Empty) -> None:
         if self._participant_base is not None:
+            prefix = self._session_prefix
             existing = [
-                int(p.name) for p in self._participant_base.iterdir()
-                if p.is_dir() and p.name.isdigit()
+                int(p.name[len(prefix):]) for p in self._participant_base.iterdir()
+                if p.is_dir() and p.name.startswith(prefix) and p.name[len(prefix):].isdigit()
             ]
             idx = max(existing, default=0) + 1
-            session_dir = self._participant_base / f"{idx:02d}"
+            session_dir = self._participant_base / f"{prefix}{idx:02d}"
             session_dir.mkdir()
             self._current_session_dir = session_dir
         self._pub_start.publish(Empty())

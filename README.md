@@ -56,6 +56,7 @@ python3 -m projectaria_eyetracking.gaze_detect
 Run online gaze-label recording and variance selection:
 
 ```bash
+# save results to test_NN first, press N once, then save to NN folder
 python3 -m src.gaze_rgb_visualizer \
   --participant test02 \
   --rgb-buffer-delay-frames 5 \

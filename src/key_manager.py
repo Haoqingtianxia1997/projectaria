@@ -41,7 +41,7 @@ def _watch_presenter(device, b_press_pub, b_release_pub, stop_event):
         pass
 
 
-def _watch_keyboard(device, lb_pub, stop_event):
+def _watch_keyboard(device, lb_pub, n_pub, stop_event):
     try:
         for event in device.read_loop():
             if stop_event.is_set():
@@ -50,6 +50,8 @@ def _watch_keyboard(device, lb_pub, stop_event):
                 continue
             if event.code == ecodes.KEY_LEFTBRACE and event.value == 1:
                 lb_pub.publish(Empty())
+            elif event.code == ecodes.KEY_N and event.value == 1:
+                n_pub.publish(Empty())
     except Exception:
         pass
 
@@ -60,6 +62,7 @@ def main():
     b_press_pub = node.create_publisher(Empty, "/key/b/press", 10)
     b_release_pub = node.create_publisher(Empty, "/key/b/release", 10)
     lb_pub = node.create_publisher(Empty, "/key/leftbrace", 10)
+    n_pub = node.create_publisher(Empty, "/key/n", 10)
 
     threading.Thread(target=rclpy.spin, args=(node,), daemon=True).start()
 
@@ -73,10 +76,11 @@ def main():
         print(f"key_manager: listening {kbd.path} ({kbd.name})")
     print("  B press/release → /key/b/press, /key/b/release")
     print("  [ press         → /key/leftbrace  (starts calibration; auto-stops after --calib-duration seconds)")
+    print("  N press         → /key/n          (switch session folders from test_NN to NN)")
 
     stop_event = threading.Event()
     threads = [threading.Thread(target=_watch_presenter, args=(presenter, b_press_pub, b_release_pub, stop_event), daemon=True)]
-    threads += [threading.Thread(target=_watch_keyboard, args=(kbd, lb_pub, stop_event), daemon=True) for kbd in keyboards]
+    threads += [threading.Thread(target=_watch_keyboard, args=(kbd, lb_pub, n_pub, stop_event), daemon=True) for kbd in keyboards]
     for t in threads:
         t.start()
 
